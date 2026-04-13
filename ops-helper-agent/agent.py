@@ -32,6 +32,12 @@ from typing import TypedDict, Annotated, Sequence, Dict, List
 from langgraph.graph import StateGraph, END
 from langchain_aws import ChatBedrock
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
+from security import (
+    sanitize_job_script,
+    sanitize_workload_requirements,
+    validate_recommendation,
+    check_rate_limit,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -1374,6 +1380,11 @@ def handler(event, context):
     log.info(f"Handler invoked: {json.dumps(event)[:500]}")
 
     try:
+        # ── Security: Rate limiting (mitigates cost exhaustion / DoS) ──
+        allowed, rate_msg = check_rate_limit()
+        if not allowed:
+            return {"statusCode": 429, "body": json.dumps({"error": rate_msg})}
+
         # Handle AgentCore payload wrapping
         if isinstance(event, str):
             event = json.loads(event)
@@ -1402,6 +1413,16 @@ def handler(event, context):
             # Resource recommendation — run the full graph
             agent = create_ops_helper_agent()
             workload_reqs = event.get("workload_requirements") or event
+
+            # ── Security: Input sanitization (mitigates prompt injection) ──
+            workload_reqs, req_warnings = sanitize_workload_requirements(workload_reqs)
+            job_script = workload_reqs.get('job_script_content', '')
+            if job_script:
+                _, script_warnings = sanitize_job_script(job_script)
+                if script_warnings:
+                    log.warning(f"[security] Job script has {len(script_warnings)} "
+                                f"warning(s) — proceeding with caution")
+
             initial_state = {
                 "messages": [],
                 "workload_requirements": workload_reqs,
@@ -1415,7 +1436,16 @@ def handler(event, context):
                 "previous_runs": [], "retry_strategy": {},
             }
             result = agent.invoke(initial_state)
-            return {"statusCode": 200, "body": json.dumps(result['recommendation'])}
+
+            # ── Security: Output validation (mitigates LLM manipulation) ──
+            recommendation = result.get('recommendation', {})
+            recommendation, val_warnings = validate_recommendation(recommendation)
+            if val_warnings:
+                recommendation.setdefault('_security_warnings', val_warnings)
+            # Strip internal fields before returning
+            recommendation.pop('_job_script_content', None)
+
+            return {"statusCode": 200, "body": json.dumps(recommendation)}
 
     except Exception as e:
         log.error(f"Agent failed: {e}", exc_info=True)

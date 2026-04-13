@@ -28,6 +28,11 @@ from typing import TypedDict, Annotated, Sequence
 from langgraph.graph import StateGraph, END
 from langchain_aws import ChatBedrock
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
+from security import (
+    sanitize_job_script,
+    sanitize_workload_requirements,
+    check_rate_limit,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -535,7 +540,20 @@ def handler(event, context):
     log.info(f"Handler invoked: {json.dumps(event)[:500]}")
 
     try:
+        # ── Security: Rate limiting (mitigates cost exhaustion / DoS) ──
+        allowed, rate_msg = check_rate_limit()
+        if not allowed:
+            return {"statusCode": 429, "body": json.dumps({"error": rate_msg})}
+
         operation = event.get("operation", "diagnose_failure")
+
+        # ── Security: Input sanitization (mitigates prompt injection) ──
+        job_script = event.get("job_script_content", "")
+        if job_script:
+            _, script_warnings = sanitize_job_script(job_script)
+            if script_warnings:
+                log.warning(f"[security] Job script has {len(script_warnings)} "
+                            f"warning(s) — proceeding with caution")
 
         if operation == "analyze_success":
             # ── Success analysis (single-step, no graph) ──
