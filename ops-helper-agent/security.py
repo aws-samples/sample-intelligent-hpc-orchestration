@@ -14,6 +14,7 @@ These controls address STRIDE threats including:
   - Denial of Service (cost exhaustion via excessive invocations)
 """
 
+import os
 import re
 import time
 import logging

@@ -1,8 +1,8 @@
 # Ops Helper Agent — Container image for Amazon Bedrock AgentCore Runtime
 # This agent analyzes HPC workloads and recommends optimal AWS PCS infrastructure.
 
-# Use a minimal Python base image from Amazon ECR Public Gallery
-FROM public.ecr.aws/docker/library/python:3.12-slim
+# Use a minimal Python base image — explicitly ARM64 as required by AgentCore
+FROM --platform=linux/arm64 public.ecr.aws/docker/library/python:3.12-slim
 
 WORKDIR /app
 
