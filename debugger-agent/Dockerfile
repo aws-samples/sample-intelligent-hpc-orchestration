@@ -10,8 +10,9 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy the agent logic and HTTP server
+# Copy the agent logic, security controls, and HTTP server
 COPY agent.py .
+COPY security.py .
 COPY server.py .
 
 # AgentCore Runtime expects the container to listen on port 8080
