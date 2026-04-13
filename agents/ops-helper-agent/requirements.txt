@@ -1,0 +1,5 @@
+langgraph==0.2.45
+langchain-aws==0.2.6
+langchain-core==0.3.21
+boto3==1.35.76
+pydantic==2.10.3
