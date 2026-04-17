@@ -91,16 +91,20 @@ Provides resource optimization recommendations for HPC workloads.
 ## Technology Stack
 
 - **Framework**: LangGraph 0.2.45
-- **LLM**: Claude 3.5 Sonnet v2 via Bedrock
-- **Runtime**: AWS Lambda Python 3.12
-- **Deployment**: Bedrock AgentCore
+- **LLM**: Claude 3.7 Sonnet via Amazon Bedrock
+- **Runtime**: Python 3.12
+- **Deployment**: Amazon Bedrock AgentCore Runtime
 
 ## Local Development
 
 ### Setup
 
 ```bash
-cd agents/debugger-agent  # or ops-helper-agent
+git clone https://github.com/aws-samples/sample-intelligent-hpc-orchestration.git
+cd sample-intelligent-hpc-orchestration
+
+# Install dependencies for either agent
+cd debugger-agent  # or ops-helper-agent
 pip install -r requirements.txt
 ```
 
@@ -134,39 +138,211 @@ docker run \
   ops-helper-agent:latest
 ```
 
-## Building Docker Images
-
-```bash
-# Build for AMD64 (required for Lambda)
-docker build --platform linux/amd64 -t debugger-agent:latest .
-
-# Test locally
-docker run -e AWS_REGION=us-east-1 debugger-agent:latest
-```
-
 ## Deployment
 
-See `AGENTCORE_MIGRATION_GUIDE.md` for complete deployment instructions.
+### Step 1: Clone the Repository
 
-Quick summary:
-1. Build Docker images
-2. Push to ECR
-3. Create AgentCore Runtime resources
-4. Configure Gateway
-5. Update application environment variables
+```bash
+git clone https://github.com/aws-samples/sample-intelligent-hpc-orchestration.git
+cd sample-intelligent-hpc-orchestration
+```
+
+### Step 2: Create Amazon Elastic Container Repositories
+
+Create a repository for each agent:
+
+```bash
+aws ecr create-repository --repository-name hpc-ops-helper-agent --region us-east-1
+aws ecr create-repository --repository-name hpc-debugger-agent --region us-east-1
+```
+
+Note the repository URIs from the output (format: `<account-id>.dkr.ecr.<region>.amazonaws.com/<repo-name>`).
+
+### Step 3: Build and Push Container Images
+
+Authenticate Docker to ECR:
+
+```bash
+aws ecr get-login-password --region us-east-1 | \
+  docker login --username AWS --password-stdin <account-id>.dkr.ecr.us-east-1.amazonaws.com
+```
+
+Build and push both agents. AgentCore requires ARM64 images:
+
+```bash
+# Recommendation Agent
+docker buildx build --platform linux/arm64 \
+  -t <account-id>.dkr.ecr.us-east-1.amazonaws.com/hpc-ops-helper-agent:latest \
+  --push ops-helper-agent/
+
+# Diagnosis Agent
+docker buildx build --platform linux/arm64 \
+  -t <account-id>.dkr.ecr.us-east-1.amazonaws.com/hpc-debugger-agent:latest \
+  --push debugger-agent/
+```
+
+### Step 4: Create an IAM Execution Role
+
+The agents need an IAM role that AgentCore Runtime assumes on their behalf.
+
+In the AWS Console, go to the IAM section, click on "Roles" in the navigation menu on the left, and click "Create Role".
+
+Select "Custom trust policy" in the "Trusted entity type" section and paste the following:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Service": "bedrock-agentcore.amazonaws.com"
+      },
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}
+```
+
+Click "Next" on the "Add Permissions" page and move to the final page. For "Role name", enter `AgentCoreHPCExecutionRole`, and create the role.
+
+### Step 5: Add Required Permissions to the Role
+
+Search for and find the role you just created, and click on it. Click "Add permissions" then "Create inline policy". Click "JSON" to open the JSON editor and paste the following:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "BedrockInvoke",
+      "Effect": "Allow",
+      "Action": "bedrock:InvokeModel",
+      "Resource": [
+        "arn:aws:bedrock:*::foundation-model/*",
+        "arn:aws:bedrock:*:*:inference-profile/*"
+      ]
+    },
+    {
+      "Sid": "EC2ReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeSubnets",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeImages",
+        "ec2:DescribeLaunchTemplateVersions"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "IAMReadOnly",
+      "Effect": "Allow",
+      "Action": "iam:ListInstanceProfiles",
+      "Resource": "*"
+    },
+    {
+      "Sid": "ECRPull",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchGetImage",
+        "ecr:GetAuthorizationToken"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+Give the policy a name, click "Next" and "Create Policy".
+
+### Step 6: Deploy Agent Runtimes
+
+Go to the "Amazon Bedrock AgentCore" section and click on "Runtime" in the navigation menu on the left, then "Host agent/tool".
+
+Name the agent `ops-helper-test` and choose "ECR Container" as your agent source. Add your container URI (created in Step 2) into the "Image URI" field for the Recommendation Agent.
+
+In "Permissions", click "Use an existing service role" and choose the role you created in Step 4.
+
+Click "Host agent" and wait for the status of the agent runtime to show as "Ready".
+
+### Step 7: Test the Recommendation Agent
+
+Once the agent is ready, scroll down to "Endpoints" and click on "DEFAULT". Click "Test endpoint" and test it with the following prompt:
+
+```json
+{
+  "operation": "recommend_resources",
+  "workload_requirements": {
+    "workload_id": "wl-lammps-001",
+    "workload_name": "LAMMPS Molecular Dynamics",
+    "cpu_cores": 64,
+    "memory_gb": 128,
+    "gpu_required": false,
+    "job_script_content": "#!/bin/bash\n#SBATCH --nodes=4\n#SBATCH --ntasks-per-node=16\n#SBATCH --cpus-per-task=1\n#SBATCH --time=02:00:00\n#SBATCH --job-name=lammps-benchmark\n\nmodule load openmpi\nmpirun -np 64 lmp_mpi -in in.lj -log log.lammps"
+  },
+  "optimization_mode": "balanced",
+  "historical_data": []
+}
+```
+
+### Step 8: Create and Test the Diagnosis Agent
+
+Repeat Step 6 for the Diagnosis Agent with the debugger container URI from Step 2 and a name of your choice.
+
+Test this agent with the following prompt:
+
+```json
+{
+  "operation": "diagnose_failure",
+  "run_details": {
+    "run_id": "run-20260413-001",
+    "workload_id": "wl-lammps-001",
+    "status": "FAILED",
+    "slurm_job_id": "4821",
+    "batch_host": "ip-10-0-1-42",
+    "start_time": 1744550400,
+    "end_time": 1744550412,
+    "exit_code": {"return_code": 127},
+    "state_reason": "NonZeroExitCode",
+    "instance_type": "c5.4xlarge",
+    "node_count": 4
+  },
+  "error_logs": "srun: error: ip-10-0-1-42: task 0: Exited with exit code 127\nbash: lmp_mpi: command not found\nError: LAMMPS binary not available on compute node",
+  "telemetry": {
+    "cpu_usage": 0.02,
+    "memory_usage": 0.05,
+    "runtime_seconds": 12
+  },
+  "historical_failures": [],
+  "job_script_content": "#!/bin/bash\n#SBATCH --nodes=4\n#SBATCH --ntasks-per-node=16\n#SBATCH --time=02:00:00\n\nmpirun -np 64 lmp_mpi -in in.lj -log log.lammps"
+}
+```
+
+### Step 9: Wire the Agents into Your Job Orchestration Logic
+
+For optimal results, invoke the Recommendation Agent before launching each new workload. This agent analyzes your requirements and generates tailored AWS PCS (Parallel Computing Service) recommendations, which you can use to provision a new PCS node group. Your orchestrator should monitor the node group status until it becomes active, then submit the workload jobs to the newly created infrastructure. Once jobs complete, the orchestrator can automatically terminate the node group. For efficiency, consider implementing logic to detect and reuse existing node groups before provisioning new ones.
+
+The Diagnosis Agent should be called after job completion. When jobs fail, the agent provides actionable fix recommendations. For successful jobs, it instead suggests performance optimizations to improve future runs.
+
+For self-healing capabilities, you will need to enable retries of workloads and ensure it considers the results of previous runs in each retry attempt. Once an execution succeeds, the configuration should be considered as the baseline by the routing agent for subsequent runs, and should only be altered for optimizations, or if there are changes in the workload or inputs that would necessitate changing this baseline configuration.
+
+To assist the agents with relevant information for configuring infrastructure and diagnosing issues, consider connecting the agents to tools and resources via [Amazon Bedrock AgentCore Gateway](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway.html). Some relevant tools to connect to include the AWS Docs MCP server, CloudWatch Logs MCP server, AWS Health API, and StackOverflow MCP server.
+
+Instructions on how to invoke these agents from your applications can be found here: [Invoking AgentCore Runtime agents](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-invoke-agent.html).
+
+> **Pro tip:** Review each agent's configuration and customize the prompts, parameters, and logic to align with your industry's specific requirements and compliance standards.
 
 ## Architecture
 
 ```
 ┌─────────────────────────────────────────┐
-│         Java Application (ECS)          │
+│       Your Orchestration Service        │
 │                                         │
-│  DebuggerAgentService                   │
-│  OpsHelperAgentService                  │
+│  Invokes agents via AgentCore API       │
 │           ↓                             │
-│  AgentCoreClient                        │
 └─────────────────────────────────────────┘
-                ↓ HTTPS
+                ↓ HTTPS (IAM Auth)
 ┌─────────────────────────────────────────┐
 │      Bedrock AgentCore Gateway          │
 │  - API transformation                   │
@@ -176,64 +352,16 @@ Quick summary:
     ┌───────────┴───────────┐
     ↓                       ↓
 ┌─────────────┐     ┌─────────────┐
-│  Debugger   │     │ Ops Helper  │
-│  Runtime    │     │  Runtime    │
-│ (Container) │     │ (Container) │
-└─────────────┘     └─────────────┘
+│ Diagnosis   │     │Recommendation│
+│   Agent     │     │    Agent     │
+│ (Container) │     │ (Container)  │
+└─────────────┘     └──────────────┘
 ```
 
-## Agent Workflow
+## Security
 
-### Debugger Agent
-1. **Analyze**: LLM analyzes failure data
-2. **Validate**: Ensures diagnosis quality
-3. **Return**: Structured diagnosis JSON
+See [CONTRIBUTING](CONTRIBUTING.md#security-issue-notifications) for more information.
 
-### Ops Helper Agent
-1. **Analyze**: LLM evaluates requirements
-2. **Optimize**: Applies optimization mode adjustments
-3. **Return**: Structured recommendation JSON
+## License
 
-## Monitoring
-
-Agents log to CloudWatch:
-- `/aws/bedrock/agentcore/runtime/debugger-agent`
-- `/aws/bedrock/agentcore/runtime/ops-helper-agent`
-
-Metrics available:
-- Invocation count
-- Execution duration
-- Error rate
-- Token usage
-
-## Cost Optimization
-
-- Agents use temperature=0.1-0.2 for deterministic outputs
-- Token limits set to 4096 max
-- Circuit breakers prevent runaway costs
-- Fallback logic handles failures gracefully
-
-## Troubleshooting
-
-### Agent returns error
-- Check CloudWatch logs for exceptions
-- Verify IAM permissions for Bedrock access
-- Ensure correct model ID
-
-### High latency
-- Review LangGraph workflow complexity
-- Check LLM response times
-- Consider caching for repeated queries
-
-### Low confidence scores
-- Provide more context in input
-- Include historical data
-- Improve error log quality
-
-## Future Enhancements
-
-- Add memory for multi-turn conversations
-- Implement tool calling for external APIs
-- Add human-in-the-loop for low confidence
-- Support additional LLM models
-- Add A/B testing for prompt variations
+This library is licensed under the MIT-0 License. See the [LICENSE](LICENSE) file.
