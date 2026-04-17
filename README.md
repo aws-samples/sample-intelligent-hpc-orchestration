@@ -140,6 +140,14 @@ docker run \
 
 ## Deployment
 
+### Prerequisites
+
+- AWS CLI configured with appropriate permissions
+- Docker (with [buildx](https://docs.docker.com/build/buildx/) for ARM64 cross-compilation, or native ARM64 like Apple Silicon)
+- An AWS account with access to Amazon Bedrock and AgentCore
+- [Amazon Bedrock model access](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html) enabled for Claude (Anthropic) in your region
+- Git
+
 ### Step 1: Clone the Repository
 
 ```bash
