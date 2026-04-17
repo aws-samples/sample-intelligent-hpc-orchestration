@@ -120,7 +120,7 @@ Both agents read configuration from environment variables. All settings are cent
 | Variable | Default | Used By | Description |
 |---|---|---|---|
 | `AWS_REGION` | `us-east-1` | Both | AWS region for all API calls (EC2, IAM, Bedrock) |
-| `BEDROCK_MODEL_ID` | `us.anthropic.claude-3-5-sonnet-20241022-v2:0` | Both | Amazon Bedrock model ID for the LLM |
+| `BEDROCK_MODEL_ID` | `us.anthropic.claude-3-7-sonnet-20250219-v1:0` | Both | Amazon Bedrock model ID for the LLM |
 | `EFS_FILE_SYSTEM_ID` | `fs-EXAMPLE1234567890` | Ops Helper | EFS filesystem ID for shared storage across compute nodes. PCS compute nodes mount this at `/shared` so MPI jobs can exchange data and Spack-installed software is available cluster-wide. Create an EFS filesystem in your account and set this to your `fs-XXXX` ID. |
 | `PCS_FALLBACK_AMI_X86` | `ami-EXAMPLE1234567890` | Ops Helper | Fallback PCS AMI ID (x86_64) used when the EC2 API lookup fails. PCS requires AMIs with the PCS agent and Slurm pre-installed. AWS publishes `aws-pcs-sample_ami-*` images for this. Find the latest for your region with: `aws ec2 describe-images --owners amazon --filters "Name=name,Values=aws-pcs-sample_ami-*" --query "Images \| sort_by(@, &CreationDate) \| [-1].ImageId"` |
 

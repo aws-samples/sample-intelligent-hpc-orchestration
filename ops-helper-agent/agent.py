@@ -58,7 +58,7 @@ AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
 
 # Amazon Bedrock model ID for the LLM
 BEDROCK_MODEL_ID = os.getenv(
-    "BEDROCK_MODEL_ID", "us.anthropic.claude-3-5-sonnet-20241022-v2:0"
+    "BEDROCK_MODEL_ID", "us.anthropic.claude-3-7-sonnet-20250219-v1:0"
 )
 
 # EFS filesystem for shared storage of tools across compute nodes.
