@@ -754,7 +754,7 @@ def _lookup_pcs_sample_ami(arch: str) -> str | None:
             images.sort(key=lambda i: i.get('CreationDate', ''), reverse=True)
             return images[0]['ImageId']
     except Exception:
-        pass
+        log.warning("Failed to discover PCS AMI for arch=%s, falling back to known AMIs", arch, exc_info=True)
     return _KNOWN_GOOD_PCS_AMIS.get(arch)
 
 
@@ -781,7 +781,7 @@ def _is_pcs_compatible_ami(ami_id: str) -> bool:
             name = (images[0].get('Name') or '').lower()
             return 'aws-pcs-sample' in name or ('pcs' in name and 'slurm' in name)
     except Exception:
-        pass
+        log.warning("Failed to check PCS compatibility for AMI %s", ami_id, exc_info=True)
     return False
 
 
@@ -1003,53 +1003,56 @@ def analyze_requirements(state: AgentState) -> AgentState:
             + "\nYour recommendation MUST satisfy ALL of these.\n"
         )
 
-    prompt = f"""You are an expert HPC operations assistant. Analyze this workload
-and recommend optimal AWS PCS infrastructure.
-{arch_block}{sbatch_block}
-RULES:
-1. Select a PCS-compatible AMI (pcs_compatible: true) from discovered AMIs.
-2. AMI architecture MUST match instance type architecture.
-3. Include real security_group_ids, subnet_ids, and iam_instance_profile_arn.
-4. For MPI workloads, consider EFA-enabled instances and cluster placement groups.
-5. Analyze the job script for software requirements and include them in spack_packages.
-
-Workload Requirements:
-{json.dumps(state['workload_requirements'], indent=2)}
-
-Optimization Mode: {state['optimization_mode']}
-
-Historical Data (last 5 runs):
-{json.dumps(state['historical_data'][:5], indent=2)}
-
-Discovered Infrastructure:
-{json.dumps(infrastructure, indent=2)}
-
-Job Script:
-{job_script if job_script else "(none provided)"}
-
-Debugger Insights (learn from past failures):
-{json.dumps(debugger_insights, indent=2)}
-
-Return a JSON object with this schema:
-{{
-  "recommendation_id": "unique-id",
-  "instance_types": ["c5n.18xlarge"],
-  "architecture": "x86_64",
-  "node_count": {sbatch.get('nodes', 1)},
-  "region": "{infrastructure.get('region', 'us-east-1')}",
-  "subnet_ids": ["subnet-xxx"],
-  "security_group_ids": ["sg-xxx"],
-  "iam_instance_profile_arn": "arn:...",
-  "ami_id": "ami-xxx",
-  "purchase_option": "ONDEMAND",
-  "networking": {{"placement_group": "cluster", "efa_enabled": true}},
-  "storage": {{"ebs_volume_size_gb": 100, "ebs_volume_type": "gp3"}},
-  "spack_packages": ["lammps +mpi"],
-  "estimated_cost_usd": 12.50,
-  "estimated_runtime_minutes": 30,
-  "confidence_score": 0.85,
-  "reasoning": "Explanation of choices"
-}}"""
+    prompt_parts = [
+        "You are an expert HPC operations assistant. Analyze this workload",
+        "and recommend optimal AWS PCS infrastructure.",
+        arch_block + sbatch_block,
+        "RULES:",
+        "1. Select a PCS-compatible AMI (pcs_compatible: true) from discovered AMIs.",
+        "2. AMI architecture MUST match instance type architecture.",
+        "3. Include real security_group_ids, subnet_ids, and iam_instance_profile_arn.",
+        "4. For MPI workloads, consider EFA-enabled instances and cluster placement groups.",
+        "5. Analyze the job script for software requirements and include them in spack_packages.",
+        "",
+        "Workload Requirements:",
+        json.dumps(state['workload_requirements'], indent=2),
+        "",
+        "Optimization Mode: " + state['optimization_mode'],
+        "",
+        "Historical Data (last 5 runs):",
+        json.dumps(state['historical_data'][:5], indent=2),
+        "",
+        "Discovered Infrastructure:",
+        json.dumps(infrastructure, indent=2),
+        "",
+        "Job Script:",
+        job_script if job_script else "(none provided)",
+        "",
+        "Debugger Insights (learn from past failures):",
+        json.dumps(debugger_insights, indent=2),
+        "",
+        "Return a JSON object with this schema:",
+        json.dumps({
+            "recommendation_id": "unique-id",
+            "instance_types": ["c5n.18xlarge"],
+            "architecture": "x86_64",
+            "node_count": sbatch.get('nodes', 1),
+            "region": infrastructure.get('region', 'us-east-1'),
+            "subnet_ids": ["subnet-xxx"],
+            "security_group_ids": ["sg-xxx"],
+            "iam_instance_profile_arn": "arn:...",
+            "ami_id": "ami-xxx",
+            "purchase_option": "ONDEMAND",
+            "networking": {"placement_group": "cluster", "efa_enabled": True},
+            "storage": {"ebs_volume_size_gb": 100, "ebs_volume_type": "gp3"},
+            "spack_packages": ["lammps +mpi"],
+            "estimated_cost_usd": 12.50,
+            "estimated_runtime_minutes": 30,
+            "confidence_score": 0.85,
+            "reasoning": "Explanation of choices",
+        }, indent=2),
+    ]
+    prompt = "\n".join(prompt_parts)
 
     # ── Invoke the LLM ──
     messages = [HumanMessage(content=prompt)]

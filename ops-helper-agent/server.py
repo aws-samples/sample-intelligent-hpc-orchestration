@@ -68,7 +68,9 @@ class AgentRequestHandler(BaseHTTPRequestHandler):
         log.info(f"{self.client_address[0]} - {format % args}")
 
 
-def run_server(host='0.0.0.0', port=8080):
+def run_server(host=None, port=8080):
+    if host is None:
+        host = os.environ.get('SERVER_HOST', '127.0.0.1')
     server = HTTPServer((host, port), AgentRequestHandler)
     log.info(f"Ops Helper Agent HTTP server listening on {host}:{port}")
     log.info("Endpoints: POST /invocations, GET /ping")

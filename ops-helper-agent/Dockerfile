@@ -17,6 +17,7 @@ COPY server.py .
 
 # AgentCore Runtime expects the container to listen on port 8080
 EXPOSE 8080
+ENV SERVER_HOST=0.0.0.0
 
 # Start the HTTP server that exposes /invocations (POST) and /ping (GET)
 CMD ["python", "server.py"]
