@@ -501,13 +501,115 @@ _SYSTEM_SOFTWARE_MAP: list[tuple[list[str], str, list[str]]] = [
 _MPI_BUNDLED = {'lammps', 'openfoam', 'wrf', 'quantum_espresso', 'vasp'}
 
 
+def _llm_detect_additional_software(job_script: str, already_detected: set[str]) -> tuple[list[str], list[str]]:
+    """
+    Use an LLM to detect software dependencies not covered by the hardcoded maps.
+
+    Sends the job script to Bedrock and asks it to identify any software,
+    libraries, or tools that need to be installed. Filters out anything
+    already detected by the hardcoded maps to avoid duplicates.
+
+    Args:
+        job_script: The Slurm job script content.
+        already_detected: Set of software labels already identified by
+                          the hardcoded detection maps.
+
+    Returns:
+        A tuple of (spack_specs, system_commands) where:
+          - spack_specs: list of Spack package specs to install (e.g. "gromacs +mpi")
+          - system_commands: list of shell commands for system-level installs
+    """
+    try:
+        llm = ChatBedrock(
+            model_id=BEDROCK_MODEL_ID,
+            region_name=AWS_REGION,
+            model_kwargs={"temperature": 0.1, "max_tokens": 2048},
+        )
+
+        prompt = f"""You are an expert HPC systems administrator. Analyze this Slurm job script \
+and identify ALL software, libraries, tools, and runtime dependencies that need to be installed \
+on a fresh Amazon Linux compute node for this script to run successfully.
+
+ALREADY DETECTED (do NOT include these):
+{json.dumps(sorted(already_detected), indent=2)}
+
+Job Script:
+{job_script}
+
+For each dependency you find, classify it as either:
+1. "spack" — HPC/scientific software best installed via Spack (e.g. gromacs, namd, cp2k, nwchem, etc.)
+2. "system" — System utilities/libraries installable via dnf/yum/pip/conda or direct download
+
+RULES:
+- Only include software that is ACTUALLY USED in the script (called as a command, imported, or loaded as a module).
+- Do NOT include software that is already in the ALREADY DETECTED list above.
+- Do NOT include basic shell builtins (bash, echo, cat, grep, sed, awk, etc.).
+- Do NOT include Slurm itself (srun, sbatch, scontrol) — it's pre-installed on PCS AMIs.
+- For Spack packages, include relevant variants (e.g. "+mpi" if the software uses MPI).
+- For system packages, provide the exact shell commands to install them.
+- Be conservative: only include what you're confident is needed.
+
+Return a JSON object:
+{{
+  "spack_packages": [
+    {{"name": "gromacs", "spec": "gromacs +mpi", "reason": "Script calls gmx_mpi mdrun"}}
+  ],
+  "system_packages": [
+    {{"name": "htop", "install_commands": ["dnf install -y htop 2>/dev/null || yum install -y htop 2>/dev/null || true"], "reason": "Script uses htop for monitoring"}}
+  ]
+}}
+
+If no additional software is needed beyond what's already detected, return:
+{{"spack_packages": [], "system_packages": []}}"""
+
+        response = llm.invoke([HumanMessage(content=prompt)])
+        result = _parse_llm_json(response.content) if response else None
+
+        if not result or not isinstance(result, dict):
+            return [], []
+
+        spack_specs = []
+        system_commands = []
+
+        # Extract Spack packages
+        for pkg in result.get('spack_packages', []):
+            if isinstance(pkg, dict):
+                spec = pkg.get('spec', '')
+                name = pkg.get('name', '')
+                if spec and name.lower() not in already_detected:
+                    spack_specs.append(spec)
+                    log.info(f"[sw-detect-llm] Spack: '{spec}' — {pkg.get('reason', 'LLM detected')}")
+            elif isinstance(pkg, str) and pkg:
+                spack_specs.append(pkg)
+                log.info(f"[sw-detect-llm] Spack: '{pkg}'")
+
+        # Extract system packages
+        for pkg in result.get('system_packages', []):
+            if isinstance(pkg, dict):
+                name = pkg.get('name', '')
+                cmds = pkg.get('install_commands', [])
+                if cmds and name.lower() not in already_detected:
+                    if isinstance(cmds, list):
+                        system_commands.extend(cmds)
+                    elif isinstance(cmds, str):
+                        system_commands.append(cmds)
+                    log.info(f"[sw-detect-llm] System: '{name}' — {pkg.get('reason', 'LLM detected')}")
+
+        return spack_specs, system_commands
+
+    except Exception as e:
+        log.warning(f"[sw-detect-llm] LLM-based software detection failed: {e}")
+        return [], []
+
+
 def _detect_required_software(job_script: str, skip_spack: bool = False) -> list[str]:
     """
     Analyze a job script and return shell commands to install required software.
 
-    Two phases:
-      1. Spack-managed HPC packages (LAMMPS, OpenFOAM, WRF, etc.)
-      2. System utilities (AWS CLI, wget, git, OpenMPI)
+    Three phases:
+      1. Spack-managed HPC packages (LAMMPS, OpenFOAM, WRF, etc.) — hardcoded maps
+      2. System utilities (AWS CLI, wget, git, OpenMPI) — hardcoded maps
+      3. LLM-based detection for any software not covered by the above maps
 
     Returns a flat list of shell commands for embedding in user-data.
     """
@@ -519,7 +621,7 @@ def _detect_required_software(job_script: str, skip_spack: bool = False) -> list
     spack_specs: list[str] = []
     binary_aliases: list[tuple[str, str]] = []  # (missing_name, actual_binary)
 
-    # Phase 1: Detect Spack-managed HPC packages
+    # Phase 1: Detect Spack-managed HPC packages (hardcoded)
     if not skip_spack:
         for patterns, label, spec, provides in _SPACK_SOFTWARE_MAP:
             if label in seen:
@@ -537,7 +639,7 @@ def _detect_required_software(job_script: str, skip_spack: bool = False) -> list
                             binary_aliases.append((bin_name, actual))
                     break
 
-    # Phase 2: Detect system utilities
+    # Phase 2: Detect system utilities (hardcoded)
     for patterns, label, install_cmds in _SYSTEM_SOFTWARE_MAP:
         if label in seen:
             continue
@@ -551,7 +653,13 @@ def _detect_required_software(job_script: str, skip_spack: bool = False) -> list
     if seen & _MPI_BUNDLED and 'openmpi' in seen:
         pass  # Spack will provide MPI
 
-    # Phase 3: Generate Spack bootstrap + install commands
+    # Phase 3: LLM-based detection for software not in the hardcoded maps
+    if not skip_spack:
+        llm_spack_specs, llm_system_commands = _llm_detect_additional_software(job_script, seen)
+        spack_specs.extend(llm_spack_specs)
+        commands.extend(llm_system_commands)
+
+    # Phase 4: Generate Spack bootstrap + install commands
     if spack_specs:
         spack_cmds = _build_spack_install_commands(spack_specs, binary_aliases)
         commands = spack_cmds + commands  # Spack first so binaries are ready
